@@ -120,6 +120,7 @@ type Engine struct {
 	cfg    Config
 	built  []byte // the sing-box config the running instance was built from
 	inst   *box.Box
+	stats  *statsTracker // counts what this instance carries (see Stats)
 	cancel context.CancelFunc
 	wg     sync.WaitGroup // the watchers
 
@@ -232,6 +233,13 @@ func (e *Engine) start() error {
 	if err != nil {
 		return fmt.Errorf("sing-box: %w", err)
 	}
+	// Only when asked for: a tracker is attached before Start (sing-box can't add one to a running router, or remove one), so
+	// an engine that doesn't record carries none.
+	var tracker *statsTracker
+	if e.cfg.Stats {
+		tracker = newStatsTracker()
+		inst.Router().AppendTracker(tracker)
+	}
 	if err := inst.Start(); err != nil {
 		inst.Close()
 		return fmt.Errorf("sing-box: %w", err)
@@ -242,7 +250,10 @@ func (e *Engine) start() error {
 		return err
 	}
 	wctx, cancel := context.WithCancel(context.Background())
-	e.inst, e.cancel, e.built = inst, cancel, built
+	e.inst, e.cancel, e.built, e.stats = inst, cancel, built, tracker
+	if tracker != nil {
+		tracker.setEnabled(true)
+	}
 
 	status := map[string]*TunnelStatus{}
 	vpn := map[string]adapter.OpenVPNEndpoint{}
@@ -366,7 +377,10 @@ func (e *Engine) stop() error {
 	e.cancel()
 	e.wg.Wait()
 	err := e.inst.Close()
-	e.inst, e.cancel = nil, nil
+	if e.stats != nil {
+		e.stats.setEnabled(false)
+	}
+	e.inst, e.cancel, e.stats = nil, nil, nil
 	e.mu.Lock()
 	e.vpn = nil
 	var stopped []TunnelStatus
@@ -410,6 +424,14 @@ func (e *Engine) Reload(cfg Config) (restarted bool, err error) {
 	e.life.Lock()
 	defer e.life.Unlock()
 	same := e.inst != nil && string(built) == string(e.built)
+	// A tracker can only be attached as the engine starts: recording turned on while it runs needs a restart. Turned off, the
+	// tracker stays but counts nothing.
+	if same && cfg.Stats && e.stats == nil {
+		same = false
+	}
+	if same && e.stats != nil {
+		e.stats.setEnabled(cfg.Stats)
+	}
 	e.cfg = cfg
 	e.mu.Lock()
 	e.ids = tunnelIDs(cfg)
@@ -427,6 +449,18 @@ func (e *Engine) Reload(cfg Config) (restarted bool, err error) {
 		return false, err
 	}
 	return true, e.start()
+}
+
+// Stats is what the running engine has carried since it started, and the fastest second since the last call (see Stats). It
+// reports false while the engine is stopped. A restart starts the counters again.
+func (e *Engine) Stats() (Stats, bool) {
+	e.life.Lock()
+	t := e.stats
+	e.life.Unlock()
+	if t == nil || !t.enabled.Load() {
+		return Stats{}, false
+	}
+	return t.snapshot(), true
 }
 
 // Select makes tunnel id the one that carries traffic no list names. A running

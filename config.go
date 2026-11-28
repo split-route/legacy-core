@@ -59,6 +59,10 @@ type Config struct {
 	// rejected, and apps' AAAA lookups are answered empty so they use IPv4 at once. The engine's own lookups of servers'
 	// names are not touched. Tun mode only.
 	BlockIPv6 bool `json:"block_ipv6,omitempty"`
+	// Stats makes the engine count the bytes it carries, direct and through a server, and the fastest second (Engine.Stats).
+	// It attaches a tracker as the engine starts, so turning it on while the engine runs restarts it; off, nothing is attached.
+	// Nothing about where the traffic went is kept.
+	Stats bool `json:"stats,omitempty"`
 	// TLSFingerprint makes the TLS handshake of vless, vmess and trojan tunnels look like this browser's (one of
 	// TLSFingerprints). A tunnel whose options already choose a fingerprint keeps it. Empty: each tunnel's own.
 	TLSFingerprint string  `json:"tls_fingerprint,omitempty"`
