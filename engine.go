@@ -15,7 +15,6 @@ import (
 	"time"
 
 	box "github.com/sagernet/sing-box"
-	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/urltest"
 	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/log"
@@ -62,6 +61,17 @@ type Challenge struct {
 	Echo          bool      `json:"echo,omitempty"`
 	PreviousError string    `json:"previous_error,omitempty"`
 	Deadline      time.Time `json:"deadline,omitzero"`
+	// Fields are the inputs of a form challenge (OpenConnect); empty for a plain sign-in.
+	Fields []ChallengeField `json:"fields,omitempty"`
+}
+
+// ChallengeField is one input of a form challenge. Kind is "text", "password" or "select".
+type ChallengeField struct {
+	Key     string   `json:"key"`
+	Label   string   `json:"label,omitempty"`
+	Kind    string   `json:"kind"`
+	Value   string   `json:"value,omitempty"`
+	Options []string `json:"options,omitempty"`
 }
 
 // ChallengeResponse answers a Challenge.
@@ -78,6 +88,9 @@ type TunnelStatus struct {
 	Error     string      `json:"error,omitempty"`
 	Info      *TunnelInfo `json:"info,omitempty"`
 	Challenge *Challenge  `json:"challenge,omitempty"`
+	// cancelChallenge is a pending challenge the engine gives up on, once (a browser sign-in it can't do, a form the server
+	// asked again after a refusal): the endpoint stops waiting on it. Not part of the status the apps see.
+	cancelChallenge string
 }
 
 // Status is the engine's state; it is the truth, events only say it changed.
@@ -129,7 +142,7 @@ type Engine struct {
 	def     string   // the selected (default) tunnel's ID
 	ids     []string // tunnel IDs in config order
 	status  map[string]*TunnelStatus
-	vpn     map[string]adapter.OpenVPNEndpoint
+	vpn     map[string]session
 
 	evMu   sync.RWMutex
 	events chan Event
@@ -256,7 +269,7 @@ func (e *Engine) start() error {
 	}
 
 	status := map[string]*TunnelStatus{}
-	vpn := map[string]adapter.OpenVPNEndpoint{}
+	vpn := map[string]session{}
 	for _, t := range e.cfg.Tunnels {
 		st := &TunnelStatus{ID: t.ID, State: StateReady}
 		status[t.ID] = st
@@ -264,7 +277,7 @@ func (e *Engine) start() error {
 			continue
 		}
 		if ep, ok := inst.Endpoint().Get(tunnelTag(t.ID)); ok {
-			if v, ok := ep.(adapter.OpenVPNEndpoint); ok {
+			if v := asSession(ep); v != nil {
 				vpn[t.ID] = v
 				st.State = StateConnecting
 			}
@@ -297,12 +310,18 @@ func selectDefault(inst *box.Box, id string) error {
 	return nil
 }
 
-// watch turns an OpenVPN endpoint's status into the tunnel's state until ctx ends.
-func (e *Engine) watch(ctx context.Context, id string, ep adapter.OpenVPNEndpoint) {
+// watch turns a session endpoint's status into the tunnel's state until ctx ends.
+func (e *Engine) watch(ctx context.Context, id string, ep session) {
 	defer e.wg.Done()
+	cancelled := "" // the browser challenge already given up, so it is cancelled once
 	for {
-		updated := ep.StatusUpdated() // before the read, so no update is missed
-		e.setStatus(id, convertOpenVPN(id, ep.OpenVPNStatus()))
+		updated := ep.updated() // before the read, so no update is missed
+		st := ep.status(id)
+		e.setStatus(id, st)
+		if id := st.cancelChallenge; id != "" && id != cancelled {
+			cancelled = id
+			_ = ep.cancel(id)
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -326,38 +345,6 @@ func (e *Engine) setStatus(id string, st TunnelStatus) {
 	cp := st
 	e.mu.Unlock()
 	e.emit(Event{Kind: EventTunnel, Tunnel: &cp})
-}
-
-func convertOpenVPN(id string, s adapter.OpenVPNStatus) TunnelStatus {
-	st := TunnelStatus{ID: id, Error: s.Error}
-	switch s.State {
-	case adapter.OpenVPNStateConnected:
-		st.State = StateConnected
-	case adapter.OpenVPNStateAuthPending:
-		st.State = StateNeedsAuth
-	case adapter.OpenVPNStateError:
-		st.State = StateFailed
-	default:
-		st.State = StateConnecting
-	}
-	if ti := s.TunnelInfo; ti != nil {
-		info := &TunnelInfo{Server: ti.Server, Network: ti.Network, Cipher: ti.Cipher, MTU: int(ti.MTU), Since: ti.ConnectedSince}
-		for _, p := range ti.IPv4 {
-			info.IPv4 = append(info.IPv4, p.String())
-		}
-		for _, p := range ti.IPv6 {
-			info.IPv6 = append(info.IPv6, p.String())
-		}
-		for _, a := range ti.DNS {
-			info.DNS = append(info.DNS, a.String())
-		}
-		st.Info = info
-	}
-	if c := s.Challenge; c != nil {
-		st.Challenge = &Challenge{ID: c.ID, Kind: c.Kind, Username: c.Username, Message: c.Message, URL: c.URL,
-			SecretMessage: c.SecretMessage, Echo: c.Echo, PreviousError: c.PreviousError, Deadline: c.Deadline}
-	}
-	return st
 }
 
 // Stop stops the instance; the engine can be started again.
@@ -586,7 +573,7 @@ func (e *Engine) AnswerChallenge(tunnelID string, r ChallengeResponse) error {
 	if ep == nil || id == "" {
 		return fmt.Errorf("tunnel %q has no pending challenge", tunnelID)
 	}
-	return ep.CompleteChallenge(id, adapter.OpenVPNChallengeResponse{Username: r.Username, Password: r.Password, Secret: r.Secret})
+	return ep.answer(id, r)
 }
 
 // CancelChallenge gives up on the pending challenge, which stops the tunnel's client.
@@ -601,5 +588,5 @@ func (e *Engine) CancelChallenge(tunnelID string) error {
 	if ep == nil || id == "" {
 		return fmt.Errorf("tunnel %q has no pending challenge", tunnelID)
 	}
-	return ep.CancelChallenge(id)
+	return ep.cancel(id)
 }

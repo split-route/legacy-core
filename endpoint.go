@@ -40,6 +40,21 @@ func TunnelEndpoint(protocol string, options json.RawMessage) (Endpoint, error) 
 	if err := json.Unmarshal(options, &o); err != nil {
 		return Endpoint{}, fmt.Errorf("the options aren't valid: %w", err)
 	}
+	if protocol == "openconnect" { // `server` is an https address with an optional port and path
+		u, err := openConnectServer(o.Server)
+		if err != nil {
+			return Endpoint{}, err
+		}
+		port := 443
+		if p := u.Port(); p != "" {
+			n, err := strconv.Atoi(p)
+			if err != nil || n < 1 || n > 65535 {
+				return Endpoint{}, errors.New("the server's port isn't valid")
+			}
+			port = n
+		}
+		return Endpoint{Host: u.Hostname(), Port: port}, nil
+	}
 	if len(o.Servers) > 0 {
 		s := o.Servers[0]
 		port, ok := portNumber(s.ServerPort)

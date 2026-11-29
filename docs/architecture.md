@@ -103,7 +103,7 @@ validates them before anything starts:
 
 ## Verified by spike (2026-11-22)
 
-- `github.com/sagernet/sing-box@v1.14.4` is importable as a library; with tags `with_gvisor,with_quic,with_wireguard,with_utls,with_openvpn` a minimal runner builds for darwin/arm64 (63 MB with more tags than needed), linux/amd64, windows/amd64, android/arm64 (CGO off) and ios/arm64 (Xcode toolchain, 47 MB).
+- `github.com/sagernet/sing-box@v1.14.4` is importable as a library; with tags `with_gvisor,with_quic,with_wireguard,with_utls,with_openvpn,with_openconnect` a minimal runner builds for darwin/arm64 (63 MB with more tags than needed), linux/amd64, windows/amd64, android/arm64 (CGO off) and ios/arm64 (Xcode toolchain, 47 MB).
 - In-process, the OpenVPN endpoint connected to an OpenVPN 2.7 server and the rules applied (direct list 200, block list refused).
 - The OpenVPN client is a separate module, `github.com/sagernet/sing-openvpn`. sing-box, sing-tun, sing and sing-openvpn carry the same author's license header.
 

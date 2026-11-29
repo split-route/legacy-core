@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -83,6 +84,12 @@ func RouteTest(c Config, query string) (RouteResult, error) {
 	}
 	for _, r := range cfg.Route.Rules {
 		switch {
+		case r["type"] == "logical" || r["client"] != nil || isList(r["protocol"]) || (r["ip_version"] != nil && len(r) > 2):
+			// A list's rule that also looks at the traffic itself (protocol, client, IP version) can't be answered for a name.
+			if !slices.Contains(res.Notes, trafficNote) {
+				res.Notes = append(res.Notes, trafficNote)
+			}
+			continue
 		case r["action"] == "sniff" || r["action"] == "hijack-dns" || r["protocol"] != nil:
 			continue // needs a real connection to read the protocol
 		case r["ip_is_private"] == true:
@@ -125,6 +132,10 @@ func RouteTest(c Config, query string) (RouteResult, error) {
 	res.Action, res.Tunnel = outboundAction(c, cfg.Route.Final)
 	return res, nil
 }
+
+func isList(v any) bool { _, ok := v.([]any); return ok } // the engine's own rules name one protocol as text; a list's name several
+
+const trafficNote = "A rule about the traffic itself (its protocol, client or IP version) needs a real connection and wasn't tested."
 
 // outboundAction turns an outbound tag of the built config back into what it means.
 func outboundAction(c Config, tag string) (rules.Action, string) {

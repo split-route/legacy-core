@@ -187,3 +187,42 @@ func TestBuildDeclaresABinaryListAsBinary(t *testing.T) {
 		t.Errorf("rule_set = %v", formats)
 	}
 }
+
+func TestRuleSpecRouteLevelFields(t *testing.T) {
+	bt := RuleSpec{Protocol: []string{"bittorrent"}}
+	if bt.Empty() || bt.HasSet() || bt.RouteMatch() == nil || bt.Validate() != nil {
+		t.Fatalf("a protocol-only rule: empty=%v hasSet=%v match=%v err=%v", bt.Empty(), bt.HasSet(), bt.RouteMatch(), bt.Validate())
+	}
+	if _, err := CompileRules(bt); err == nil {
+		t.Error("a rule with no rule-set fields has nothing to compile")
+	}
+	both := RuleSpec{Domain: []string{"example.com"}, Protocol: []string{"tls"}, Mode: "and", Invert: true}
+	m := both.RouteMatch()
+	if m == nil || !m.And || !m.Invert || !m.HasSet {
+		t.Errorf("match = %+v", m)
+	}
+	if _, err := CompileRules(both); err != nil {
+		t.Errorf("a rule with a set and route fields: %v", err)
+	}
+	if (RuleSpec{Domain: []string{"example.com"}}).RouteMatch() != nil {
+		t.Error("a plain rule has no route match")
+	}
+	for name, s := range map[string]RuleSpec{
+		"unknown protocol": {Protocol: []string{"telnet"}},
+		"unknown client":   {Client: []string{"curl"}},
+		"ip version 5":     {IPVersion: 5},
+		"empty":            {},
+	} {
+		if s.Validate() == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+	if (RuleSpec{IPVersion: 6}).Validate() != nil || (RuleSpec{Client: []string{"chromium", "safari"}}).Validate() != nil {
+		t.Error("ip version 6 and clients are valid on their own")
+	}
+	// The inverted rule-set of a mixed rule must not be inverted twice: once at the route rule, never in the file.
+	hr, err := both.headless()
+	if err != nil || len(hr) != 1 || hr[0].DefaultOptions.Invert {
+		t.Errorf("the file's rule must not carry the invert of a rule the route negates: %+v %v", hr, err)
+	}
+}

@@ -19,13 +19,14 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/split-route/core/rules"
 )
 
 // RequiredTags are the sing-box build tags an app must pass to `go build` (or
 // gomobile) for the protocols the engine supports.
-const RequiredTags = "with_gvisor,with_quic,with_utls,with_wireguard,with_openvpn"
+const RequiredTags = "with_gvisor,with_quic,with_utls,with_wireguard,with_openvpn,with_openconnect"
 
 // TLSFingerprints are the browser handshakes Config.TLSFingerprint accepts (sing-box's uTLS names).
 var TLSFingerprints = []string{"chrome", "firefox", "safari", "edge", "ios", "android", "random"}
@@ -108,6 +109,9 @@ type List struct {
 	// connection, which costs a little per connection, so it is only on when a list needs it. Changing it restarts the
 	// engine (the one thing about a list's entries that the built config depends on).
 	Programs bool `json:"programs,omitempty"`
+	// Match is what the list's route rule adds to its rule-set (sniffed protocol, client, IP version), nil for most lists. A
+	// list of only these has no rule-set file, so Binary is off and nothing is read for it. Changing it restarts the engine.
+	Match *RouteMatch `json:"match,omitempty"`
 }
 
 // DNS is how names are resolved. Names in direct lists resolve on the physical
@@ -203,6 +207,9 @@ func (c Config) Validate() error {
 		case l.Tunnel != "" && !tunnels[l.Tunnel]:
 			return fmt.Errorf("list %q: tunnel %q does not exist", l.ID, l.Tunnel)
 		}
+		if err := l.Match.validate(); err != nil {
+			return fmt.Errorf("list %q: %w", l.ID, err)
+		}
 		lists[l.ID] = true
 	}
 	if c.DNS.Remote != "" {
@@ -250,10 +257,30 @@ func (i Inbound) validate() error {
 type protocol struct {
 	typ      string
 	endpoint bool
+	// session is set when the tunnel is a login of its own (OpenVPN, OpenConnect): the engine reports connecting, needs_auth
+	// and connected for it, and a wrong password must never be tried again by itself. A session tunnel is not loaded just
+	// because it exists (see HasSession).
+	session bool
+	// deny are top-level option keys the engine never accepts on top of deniedKeys: they name programs, log in some other
+	// way or weaken TLS.
+	deny map[string]bool
+	// denyStored are top-level keys an app may not store in a tunnel's options (CheckTunnel refuses them): the sign-in comes
+	// from the user when the tunnel starts and the daemon puts it into the engine's options in memory, so the engine itself
+	// accepts them, but a saved tunnel never holds them.
+	denyStored map[string]bool
 }
 
+// HasSession reports whether the protocol is a login session (OpenVPN, OpenConnect) and not a stateless proxy: such a
+// tunnel is loaded only when it is selected or a list names it, Auto Select never picks it, and a wrong password is never
+// retried by itself.
+func HasSession(name string) bool { return protocols[name].session }
+
 var protocols = map[string]protocol{
-	"openvpn": {typ: "openvpn-client", endpoint: true},
+	"openvpn": {typ: "openvpn-client", endpoint: true, session: true},
+	// OpenConnect (AnyConnect, GlobalProtect, Fortinet, F5, Pulse, NetScaler): a login session over HTTPS. The sign-in
+	// (username, password, one-time code) comes from the app when the tunnel starts, never from the options; the host
+	// checks that run a program (csd, hip, tncc, fortinet_host_check) and the browser sign-in (oidc) are refused.
+	"openconnect": {typ: "openconnect", endpoint: true, session: true, deny: openConnectDenied, denyStored: openConnectNotStored},
 	// Proxy protocols: sing-box outbounds with no session of their own, so the
 	// engine reports them as ready (usable once it runs), not connected. Their
 	// options come from importers/links.
@@ -277,7 +304,21 @@ var protocols = map[string]protocol{
 // CheckTunnel reports why options can't run as the protocol's tunnel, or nil.
 // Importers' output goes through it before an app stores anything.
 func CheckTunnel(protocol string, options []byte) error {
-	return Tunnel{ID: "check", Name: "check", Protocol: protocol, Options: options}.validate()
+	t := Tunnel{ID: "check", Name: "check", Protocol: protocol, Options: options}
+	if err := t.validate(); err != nil {
+		return err
+	}
+	var o map[string]any
+	if err := json.Unmarshal(options, &o); err != nil {
+		return err
+	}
+	stored := foldedSet(protocols[protocol].denyStored)
+	for k := range o {
+		if stored[canonicalKey(k)] {
+			return fmt.Errorf("option %q is not stored with a %s tunnel: it is asked for when the tunnel starts", k, protocol)
+		}
+	}
+	return nil
 }
 
 // Protocols lists the protocol names the engine accepts.
@@ -313,6 +354,17 @@ var deniedKeys = map[string]bool{
 	"network_strategy": true, "network_type": true, "fallback_network_type": true, "fallback_delay": true,
 }
 
+// openConnectDenied are OpenConnect options the engine never takes from a tunnel: cookies, forms answered ahead of time,
+// helpers that run a program, and the keys that weaken TLS.
+var openConnectDenied = map[string]bool{
+	"cookie": true, "form_entries": true,
+	"csd": true, "hip": true, "tncc": true, "fortinet_host_check": true,
+	"allow_insecure_crypto": true,
+}
+
+// openConnectNotStored are the sign-in keys: the daemon adds them to the options in memory when the tunnel starts.
+var openConnectNotStored = map[string]bool{"username": true, "password": true}
+
 // options checks the tunnel's options and returns them as an object. Options
 // come from links and files and run in a privileged process: whatever could
 // read a file or change where the engine's own traffic goes is refused, at any depth.
@@ -327,17 +379,87 @@ func (t Tunnel) options(p protocol) (map[string]any, error) {
 	if bad := deniedKey(o); bad != "" {
 		return nil, fmt.Errorf("option %q is not allowed", bad)
 	}
+	denied := foldedSet(p.deny)
+	for k := range o {
+		// The engine sets tag and system itself (Build); another spelling of them would be read by sing-box after the engine's.
+		if c := canonicalKey(k); (c == canonicalKey("tag") && k != "tag") || (c == canonicalKey("system") && k != "system") {
+			return nil, fmt.Errorf("option %q is not allowed", k)
+		}
+		if denied[canonicalKey(k)] {
+			return nil, fmt.Errorf("option %q is not allowed for %s", k, t.Protocol)
+		}
+	}
+	if t.Protocol == "openconnect" {
+		if err := checkOpenConnect(o); err != nil {
+			return nil, err
+		}
+	}
 	return o, nil
 }
 
 // harmlessPathKeys end in _path but name no file: tcp_multi_path is Multipath TCP.
 var harmlessPathKeys = map[string]bool{"tcp_multi_path": true}
 
+// canonicalKey is a JSON key as sing-box's decoder compares it: sing-box matches a field's name exactly, then without regard
+// to case (Unicode simple folding, so "ſ" is an "s" and the Kelvin sign a "k"). A check that compared keys exactly would
+// pass "CSD" or "Wrapper_Path" and sing-box would still read them as csd and wrapper_path. Every deny check goes through this.
+func canonicalKey(k string) string {
+	return strings.Map(func(r rune) rune {
+		min := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < min {
+				min = f
+			}
+		}
+		return min
+	}, k)
+}
+
+// foldedSet is set with its keys canonical, for lookups by canonicalKey.
+func foldedSet(set map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(set))
+	for k, v := range set {
+		out[canonicalKey(k)] = v
+	}
+	return out
+}
+
+var (
+	pathSuffix             = canonicalKey("_path")
+	deniedKeysFolded       = foldedSet(deniedKeys)
+	harmlessPathKeysFolded = foldedSet(harmlessPathKeys)
+)
+
+// getFold reads a key of a decoded object the way sing-box would: exact name first, then any name that folds to it.
+func getFold(o map[string]any, name string) (any, bool) {
+	if v, ok := o[name]; ok {
+		return v, true
+	}
+	want := canonicalKey(name)
+	for k, v := range o {
+		if canonicalKey(k) == want {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
 func deniedKey(v any) string {
 	switch x := v.(type) {
 	case map[string]any:
+		// Two keys that sing-box reads as one name (it takes the last it decodes, and Go sorts keys by byte, so a folded
+		// spelling like "ſystem" decodes after "system") would let a value that was checked be overridden by one that wasn't.
+		seen := make(map[string]string, len(x))
+		for k := range x {
+			c := canonicalKey(k)
+			if other, dup := seen[c]; dup {
+				return fmt.Sprintf("%s (the same name as %s)", k, other)
+			}
+			seen[c] = k
+		}
 		for k, child := range x {
-			if deniedKeys[k] || (strings.HasSuffix(k, "_path") && !harmlessPathKeys[k]) {
+			c := canonicalKey(k)
+			if deniedKeysFolded[c] || (strings.HasSuffix(c, pathSuffix) && !harmlessPathKeysFolded[c]) {
 				return k
 			}
 			if bad := deniedKey(child); bad != "" {

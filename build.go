@@ -141,27 +141,45 @@ func Build(c Config) ([]byte, error) {
 			if l.Action != tier {
 				continue
 			}
-			mainPath := ruleset.Path(dir, l.ID)
-			if l.Binary {
-				mainPath = ruleset.BinaryPath(dir, l.ID)
+			// A list is a rule-set file and/or route-level conditions (RouteMatch). Only a list with a file declares a rule-set and
+			// has a names-only twin for the DNS rules.
+			hasSet := l.Match == nil || l.Match.HasSet
+			var tag string
+			if hasSet {
+				mainPath := ruleset.Path(dir, l.ID)
+				if l.Binary {
+					mainPath = ruleset.BinaryPath(dir, l.ID)
+				}
+				tag = declare(l.ID, mainPath)
 			}
-			tag := declare(l.ID, mainPath)
+			add := func(extra map[string]any) {
+				r := matchRule(l.Match, tag)
+				for k, v := range extra {
+					r[k] = v
+				}
+				routeRules = append(routeRules, r)
+			}
+			dnsTwin := func(server string) {
+				if hasSet {
+					dnsRules = append(dnsRules, map[string]any{"rule_set": []string{declare(l.ID+"-dns", ruleset.DNSPath(dir, l.ID))}, "action": "route", "server": server})
+				}
+			}
 			switch tier {
 			case rules.Block:
-				routeRules = append(routeRules, map[string]any{"rule_set": []string{tag}, "action": "reject"})
+				add(map[string]any{"action": "reject"})
 			case rules.Direct:
-				routeRules = append(routeRules, map[string]any{"rule_set": []string{tag}, "action": "route", "outbound": "direct"})
+				add(map[string]any{"action": "route", "outbound": "direct"})
 				// Names the user wants direct resolve on the physical network (right answers
 				// for local services); everything else resolves through the tunnel.
-				dnsRules = append(dnsRules, map[string]any{"rule_set": []string{declare(l.ID+"-dns", ruleset.DNSPath(dir, l.ID))}, "action": "route", "server": "local"})
+				dnsTwin("local")
 			case rules.Tunnel:
 				target := selectorTag
 				if l.Tunnel != "" {
 					target = tunnelTag(l.Tunnel)
 				}
-				routeRules = append(routeRules, map[string]any{"rule_set": []string{tag}, "action": "route", "outbound": target})
+				add(map[string]any{"action": "route", "outbound": target})
 				if l.Tunnel != "" { // the selector's resolver is the final one anyway
-					dnsRules = append(dnsRules, map[string]any{"rule_set": []string{declare(l.ID+"-dns", ruleset.DNSPath(dir, l.ID))}, "action": "route", "server": "dns-" + tunnelTag(l.Tunnel)})
+					dnsTwin("dns-" + tunnelTag(l.Tunnel))
 				}
 			}
 		}
@@ -229,6 +247,45 @@ func Build(c Config) ([]byte, error) {
 		cfg["endpoints"] = endpoints
 	}
 	return json.Marshal(cfg)
+}
+
+// matchRule is the condition of a list's route rule: its rule-set, plus the route-level fields of m (nil: the rule-set alone).
+// "and" is one rule whose fields must all match; "or" is a logical rule over one rule per field; Invert negates the whole.
+func matchRule(m *RouteMatch, setTag string) map[string]any {
+	if m == nil {
+		return map[string]any{"rule_set": []string{setTag}}
+	}
+	var subs []map[string]any
+	if setTag != "" {
+		subs = append(subs, map[string]any{"rule_set": []string{setTag}})
+	}
+	if len(m.Protocol) > 0 {
+		subs = append(subs, map[string]any{"protocol": m.Protocol})
+	}
+	if len(m.Client) > 0 {
+		subs = append(subs, map[string]any{"client": m.Client})
+	}
+	if m.IPVersion != 0 {
+		subs = append(subs, map[string]any{"ip_version": m.IPVersion})
+	}
+	switch {
+	case len(subs) == 1 || m.And:
+		r := map[string]any{}
+		for _, sub := range subs {
+			for k, v := range sub {
+				r[k] = v
+			}
+		}
+		if m.Invert {
+			r["invert"] = true
+		}
+		return r
+	}
+	r := map[string]any{"type": "logical", "mode": "or", "rules": subs}
+	if m.Invert {
+		r["invert"] = true
+	}
+	return r
 }
 
 // fingerprintProtocols are the protocols whose TLS runs over TCP, where uTLS applies (QUIC protocols can't use it).

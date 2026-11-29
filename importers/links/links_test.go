@@ -411,3 +411,32 @@ PersistentKeepalive = 25
 		}
 	}
 }
+
+func TestSingBoxOpenConnectEndpoint(t *testing.T) {
+	r, err := Parse([]byte(`{"endpoints":[{"type":"openconnect","tag":"Office","server":"https://vpn.example.com:8443/portal","flavor":"gp","auth_group":"staff","domain_resolver":"x"}]}`))
+	if err != nil || len(r.Nodes) != 1 || len(r.Skipped) != 0 {
+		t.Fatalf("parse: %v %+v", err, r)
+	}
+	n := r.Nodes[0]
+	if n.Protocol != "openconnect" || n.Name != "Office" || n.Server != "vpn.example.com:8443" {
+		t.Errorf("node = %+v", n)
+	}
+	if _, has := n.Options["tag"]; has {
+		t.Error("the tag is the engine's")
+	}
+	if _, has := n.Options["domain_resolver"]; has {
+		t.Error("the domain resolver is the engine's")
+	}
+	for name, cfg := range map[string]string{
+		"stored username": `{"endpoints":[{"type":"openconnect","server":"vpn.example.com","username":"u"}]}`,
+		"stored password": `{"endpoints":[{"type":"openconnect","server":"vpn.example.com","password":"p"}]}`,
+		"stored cookie":   `{"endpoints":[{"type":"openconnect","server":"vpn.example.com","cookie":"c"}]}`,
+		"no server":       `{"endpoints":[{"type":"openconnect","flavor":"gp"}]}`,
+		"cased password":  `{"endpoints":[{"type":"openconnect","server":"vpn.example.com","PassWord":"p"}]}`,
+	} {
+		r, err := Parse([]byte(cfg))
+		if err != nil || len(r.Nodes) != 0 || len(r.Skipped) != 1 {
+			t.Errorf("%s: want one skip, got %v %+v", name, err, r)
+		}
+	}
+}

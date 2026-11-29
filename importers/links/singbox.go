@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
+	"strings"
 )
 
 // leafTypes are the sing-box outbound types that are one server. Groups
@@ -63,6 +65,14 @@ func parseSingBox(s string) (Result, error) {
 	for _, e := range c.Endpoints {
 		typ, _ := e["type"].(string)
 		tag, _ := e["tag"].(string)
+		if typ == "openconnect" {
+			if n, skip := openConnectNode(e, tag); skip != nil {
+				res.Skipped = append(res.Skipped, *skip)
+			} else {
+				res.Nodes = append(res.Nodes, n)
+			}
+			continue
+		}
 		if typ != "wireguard" {
 			res.Skipped = append(res.Skipped, Skip{Label: nonEmpty(tag, typ), Reason: fmt.Sprintf("%s endpoints aren't supported yet", typ)})
 			continue
@@ -84,6 +94,36 @@ func parseSingBox(s string) (Result, error) {
 		res.Nodes = append(res.Nodes, Node{Name: nonEmpty(tag, host), Protocol: typ, Options: e, Server: endpoint{host: host, port: port}.display()})
 	}
 	return res, nil
+}
+
+// openConnectNode reads an OpenConnect endpoint. The server is an https address (no port field: the port is part of it); a
+// stored user name or password is refused rather than dropped, because the person would believe it was saved: the sign-in
+// is asked for when the tunnel starts.
+func openConnectNode(e map[string]any, tag string) (Node, *Skip) {
+	label := nonEmpty(tag, "openconnect")
+	for key := range e { // sing-box reads a key without regard to case, so this does too
+		for _, k := range []string{"username", "password", "cookie", "form_entries"} {
+			if strings.EqualFold(key, k) {
+				return Node{}, &Skip{Label: label, Reason: fmt.Sprintf("%q can't be saved with the server: the sign-in is asked for when it connects", key)}
+			}
+		}
+	}
+	server, _ := e["server"].(string)
+	raw := server
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if server == "" || err != nil || u.Hostname() == "" {
+		return Node{}, &Skip{Label: label, Reason: "the server's address is missing or isn't valid"}
+	}
+	delete(e, "tag")
+	delete(e, "domain_resolver")
+	display := u.Hostname()
+	if p := u.Port(); p != "" {
+		display += ":" + p
+	}
+	return Node{Name: nonEmpty(tag, u.Hostname()), Protocol: "openconnect", Options: e, Server: display}, nil
 }
 
 func nonEmpty(a, b string) string {

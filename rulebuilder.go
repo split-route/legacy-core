@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -42,6 +44,57 @@ type RuleSpec struct {
 	Applications     []string `json:"applications,omitempty"`
 
 	Network []string `json:"network,omitempty"` // tcp, udp, icmp
+
+	// The fields below are about the traffic itself, not its destination: sing-box allows them in route rules only, not in a
+	// rule-set, so they are not compiled into the file; Build puts them in the route rule that sends the list (see RouteMatch).
+	// Protocol is what the engine reads from the first bytes of a connection (bittorrent, quic, stun, tls, http, ssh, rdp, ntp,
+	// dtls, dns), Client the client behind it (chromium, safari, firefox, quic-go, unknown), IPVersion 4 or 6 (0: either).
+	Protocol  []string `json:"protocol,omitempty"`
+	Client    []string `json:"client,omitempty"`
+	IPVersion int      `json:"ip_version,omitempty"`
+}
+
+// Sniffed protocols and clients sing-box names (constant/protocol.go).
+var (
+	SniffedProtocols = []string{"bittorrent", "dtls", "http", "ntp", "quic", "rdp", "ssh", "stun", "tls"}
+	SniffedClients   = []string{"chromium", "firefox", "quic-go", "safari", "unknown"}
+)
+
+// RouteMatch is what a list adds to the route rule that sends it, because a rule-set can't say it: the sniffed protocol and
+// client and the IP version. And says how it joins the rule-set (the spec's mode), Invert negates the whole rule, and
+// HasSet is whether the list also has a rule-set (a list of only these fields has none).
+type RouteMatch struct {
+	Protocol  []string `json:"protocol,omitempty"`
+	Client    []string `json:"client,omitempty"`
+	IPVersion int      `json:"ip_version,omitempty"`
+	And       bool     `json:"and,omitempty"`
+	Invert    bool     `json:"invert,omitempty"`
+	HasSet    bool     `json:"has_set,omitempty"`
+}
+
+// validate checks the values the way RuleSpec does; a nil match is fine.
+func (m *RouteMatch) validate() error {
+	if m == nil {
+		return nil
+	}
+	if len(m.Protocol)+len(m.Client) == 0 && m.IPVersion == 0 {
+		return errors.New("a route match needs a protocol, a client or an IP version")
+	}
+	return RuleSpec{Protocol: m.Protocol, Client: m.Client, IPVersion: m.IPVersion, Domain: []string{"x.example"}}.Validate()
+}
+
+// RouteMatch is the route-level part of the rule, or nil when it has none.
+func (s RuleSpec) RouteMatch() *RouteMatch {
+	if len(s.Protocol)+len(s.Client) == 0 && s.IPVersion == 0 {
+		return nil
+	}
+	return &RouteMatch{Protocol: s.Protocol, Client: s.Client, IPVersion: s.IPVersion, And: s.Mode == "and", Invert: s.Invert, HasSet: s.HasSet()}
+}
+
+// HasSet is whether any field goes into the rule-set file (everything but the route-level fields).
+func (s RuleSpec) HasSet() bool {
+	return len(s.Domain)+len(s.DomainSuffix)+len(s.DomainKeyword)+len(s.DomainRegex)+len(s.IPCIDR)+len(s.Port)+len(s.PortRange)+
+		len(s.ProcessName)+len(s.ProcessPath)+len(s.ProcessPathRegex)+len(s.Applications)+len(s.Network) > 0
 }
 
 // MaxRuleValues bounds the values of one rule, like an import's entry limit.
@@ -49,8 +102,7 @@ const MaxRuleValues = 100_000
 
 // Empty is whether no field has a value.
 func (s RuleSpec) Empty() bool {
-	return len(s.Domain)+len(s.DomainSuffix)+len(s.DomainKeyword)+len(s.DomainRegex)+len(s.IPCIDR)+len(s.Port)+len(s.PortRange)+
-		len(s.ProcessName)+len(s.ProcessPath)+len(s.ProcessPathRegex)+len(s.Applications)+len(s.Network) == 0
+	return !s.HasSet() && len(s.Protocol)+len(s.Client) == 0 && s.IPVersion == 0
 }
 
 // Programs is whether the rule looks at which program a connection comes from.
@@ -66,7 +118,20 @@ func (s RuleSpec) Validate() error {
 	if s.Empty() {
 		return fmt.Errorf("add at least one value")
 	}
-	n := 0
+	for _, v := range s.Protocol {
+		if !slices.Contains(SniffedProtocols, v) {
+			return fmt.Errorf("protocol: %q is not one of %s", v, strings.Join(SniffedProtocols, ", "))
+		}
+	}
+	for _, v := range s.Client {
+		if !slices.Contains(SniffedClients, v) {
+			return fmt.Errorf("client: %q is not one of %s", v, strings.Join(SniffedClients, ", "))
+		}
+	}
+	if s.IPVersion != 0 && s.IPVersion != 4 && s.IPVersion != 6 {
+		return fmt.Errorf("ip_version: %d is not 4 or 6", s.IPVersion)
+	}
+	n := len(s.Protocol) + len(s.Client)
 	for _, f := range s.fields() {
 		n += len(f.values)
 		for _, v := range f.values {
@@ -201,6 +266,12 @@ func (s RuleSpec) applicationPatterns() []string {
 func (s RuleSpec) headless() ([]option.HeadlessRule, error) {
 	if err := s.Validate(); err != nil {
 		return nil, err
+	}
+	if !s.HasSet() {
+		return nil, errors.New("this rule has no rule-set: it only has fields about the traffic itself")
+	}
+	if s.RouteMatch() != nil {
+		s.Invert = false // the route rule that joins the file with the other fields negates the whole
 	}
 	var subs []option.HeadlessRule
 	for _, f := range s.fields() {
