@@ -55,7 +55,7 @@ type Result struct {
 var clashRe = regexp.MustCompile(`(?m)^proxies\s*:`)
 
 // Parse reads text as a subscription body or pasted links: a list of share
-// links (one per line, or base64 of that), or a sing-box config with outbounds.
+// links (one per line, or base64 of that), a sing-box config with outbounds, or a WireGuard configuration (wg-quick).
 // It returns an error only when the text is not any of these; per-node
 // problems are in Result.Skipped.
 func Parse(text []byte) (Result, error) {
@@ -65,6 +65,9 @@ func Parse(text []byte) (Result, error) {
 	}
 	if strings.HasPrefix(s, "{") {
 		return parseSingBox(s)
+	}
+	if wgConfRe.MatchString(s) {
+		return parseWireGuardConf(s)
 	}
 	if clashRe.MatchString(s) {
 		return Result{}, errors.New("this is a Clash configuration, which isn't supported yet; use a link list or sing-box format")

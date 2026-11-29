@@ -264,6 +264,14 @@ var protocols = map[string]protocol{
 	"hysteria2":   {typ: "hysteria2"},
 	"tuic":        {typ: "tuic"},
 	"anytls":      {typ: "anytls"},
+	"hysteria":    {typ: "hysteria"},
+	"socks":       {typ: "socks"},
+	"http":        {typ: "http"},
+	"ssh":         {typ: "ssh"},
+	"snell":       {typ: "snell"},
+	// WireGuard is an endpoint in sing-box (it has addresses of its own), but a session-less one: the engine reports it
+	// ready, like the outbounds. With `system` off it runs in the engine's userspace stack and creates no device.
+	"wireguard": {typ: "wireguard", endpoint: true},
 }
 
 // CheckTunnel reports why options can't run as the protocol's tunnel, or nil.
@@ -322,11 +330,14 @@ func (t Tunnel) options(p protocol) (map[string]any, error) {
 	return o, nil
 }
 
+// harmlessPathKeys end in _path but name no file: tcp_multi_path is Multipath TCP.
+var harmlessPathKeys = map[string]bool{"tcp_multi_path": true}
+
 func deniedKey(v any) string {
 	switch x := v.(type) {
 	case map[string]any:
 		for k, child := range x {
-			if deniedKeys[k] || strings.HasSuffix(k, "_path") {
+			if deniedKeys[k] || (strings.HasSuffix(k, "_path") && !harmlessPathKeys[k]) {
 				return k
 			}
 			if bad := deniedKey(child); bad != "" {

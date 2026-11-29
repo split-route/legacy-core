@@ -26,7 +26,12 @@ func TunnelEndpoint(protocol string, options json.RawMessage) (Endpoint, error) 
 	var o struct {
 		Server     string `json:"server"`
 		ServerPort any    `json:"server_port"`
-		Servers    []struct {
+		// A WireGuard tunnel has peers in place of one server.
+		Peers []struct {
+			Address string `json:"address"`
+			Port    any    `json:"port"`
+		} `json:"peers"`
+		Servers []struct {
 			Server     string `json:"server"`
 			ServerPort any    `json:"server_port"`
 			Network    string `json:"network"`
@@ -48,6 +53,14 @@ func TunnelEndpoint(protocol string, options json.RawMessage) (Endpoint, error) 
 			}
 		}
 		return Endpoint{Host: s.Server, Port: port, UDP: udp}, nil
+	}
+	if len(o.Peers) > 0 {
+		p := o.Peers[0]
+		port, ok := portNumber(p.Port)
+		if p.Address == "" || !ok {
+			return Endpoint{}, errors.New("the peer's address is missing")
+		}
+		return Endpoint{Host: p.Address, Port: port, UDP: true}, nil
 	}
 	port, ok := portNumber(o.ServerPort)
 	if o.Server == "" || !ok {

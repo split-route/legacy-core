@@ -279,7 +279,8 @@ func TestParseBodies(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(r.Nodes) != 1 || r.Nodes[0].Name != "A" || r.Nodes[0].Server != "a.example.com:443" || r.Nodes[0].Warning == "" {
+		// ssh is a protocol now (a node); the WireGuard endpoint has no peer, so it and the outbound with no port are skipped.
+		if len(r.Nodes) != 2 || r.Nodes[0].Name != "A" || r.Nodes[0].Server != "a.example.com:443" || r.Nodes[0].Warning == "" || r.Nodes[1].Protocol != "ssh" {
 			t.Fatalf("nodes: %+v", r.Nodes)
 		}
 		if _, ok := r.Nodes[0].Options["tag"]; ok {
@@ -288,7 +289,30 @@ func TestParseBodies(t *testing.T) {
 		if _, ok := r.Nodes[0].Options["domain_resolver"]; ok {
 			t.Error("domain_resolver must be removed")
 		}
-		if len(r.Skipped) != 3 {
+		if len(r.Skipped) != 2 {
+			t.Errorf("skipped: %+v", r.Skipped)
+		}
+	})
+
+	t.Run("sing-box wireguard endpoint", func(t *testing.T) {
+		body := `{"endpoints":[
+		 {"type":"wireguard","tag":"wg","address":["10.0.0.2/32"],"private_key":"k","domain_resolver":"local","peers":[{"address":"w.example.com","port":51820,"public_key":"p","allowed_ips":["0.0.0.0/0"]}]},
+		 {"type":"tailscale","tag":"ts"}
+		]}`
+		r, err := Parse([]byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Nodes) != 1 || r.Nodes[0].Protocol != "wireguard" || r.Nodes[0].Name != "wg" || r.Nodes[0].Server != "w.example.com:51820" {
+			t.Fatalf("nodes: %+v", r.Nodes)
+		}
+		if _, ok := r.Nodes[0].Options["tag"]; ok {
+			t.Error("tag must be removed")
+		}
+		if _, ok := r.Nodes[0].Options["domain_resolver"]; ok {
+			t.Error("domain_resolver must be removed")
+		}
+		if len(r.Skipped) != 1 || r.Skipped[0].Label != "ts" {
 			t.Errorf("skipped: %+v", r.Skipped)
 		}
 	})
@@ -340,4 +364,50 @@ func wrap(s string, n int) string {
 		s = s[n:]
 	}
 	return b.String() + s
+}
+
+func TestParseWireGuardConf(t *testing.T) {
+	const conf = `# exported
+[Interface]
+PrivateKey = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=
+Address = 10.0.0.2/32, fd00::2/128
+DNS = 1.1.1.1
+MTU = 1280
+PostUp = iptables -A FORWARD -i %i -j ACCEPT
+
+[Peer]
+PublicKey = xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=
+PresharedKey = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=
+AllowedIPs = 0.0.0.0/0, ::/0
+Endpoint = wg.example.com:51820
+PersistentKeepalive = 25
+`
+	r, err := Parse([]byte(conf))
+	if err != nil || len(r.Nodes) != 1 {
+		t.Fatalf("parse: %v %+v", err, r)
+	}
+	n := r.Nodes[0]
+	if n.Protocol != "wireguard" || n.Name != "wg.example.com" || n.Server != "wg.example.com:51820" || n.Warning == "" {
+		t.Fatalf("node: %+v", n)
+	}
+	if n.Options["mtu"] != 1280 || len(n.Options["address"].([]string)) != 2 {
+		t.Errorf("options: %+v", n.Options)
+	}
+	p := n.Options["peers"].([]any)[0].(map[string]any)
+	if p["port"] != 51820 || p["persistent_keepalive_interval"] != 25 || len(p["allowed_ips"].([]string)) != 2 || p["pre_shared_key"] == nil {
+		t.Errorf("peer: %+v", p)
+	}
+	for name, bad := range map[string]string{
+		"amnezia":      "[Interface]\nPrivateKey = k\nAddress = 10.0.0.2/32\nJc = 4\n[Peer]\nPublicKey = p\nEndpoint = a:1\n",
+		"no endpoint":  "[Interface]\nPrivateKey = k\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = p\n",
+		"no key":       "[Interface]\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = p\nEndpoint = a:1\n",
+		"no address":   "[Interface]\nPrivateKey = k\n[Peer]\nPublicKey = p\nEndpoint = a:1\n",
+		"unknown key":  "[Interface]\nPrivateKey = k\nAddress = 10.0.0.2/32\nMagic = 1\n[Peer]\nPublicKey = p\nEndpoint = a:1\n",
+		"bad endpoint": "[Interface]\nPrivateKey = k\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = p\nEndpoint = nohost\n",
+		"no peer":      "[Interface]\nPrivateKey = k\nAddress = 10.0.0.2/32\n",
+	} {
+		if _, err := Parse([]byte(bad)); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
 }

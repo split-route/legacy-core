@@ -11,6 +11,7 @@ import (
 // (selector, urltest), direct, block and dns are not tunnels.
 var leafTypes = map[string]bool{
 	"vless": true, "vmess": true, "trojan": true, "shadowsocks": true, "hysteria2": true, "tuic": true, "anytls": true,
+	"hysteria": true, "socks": true, "http": true, "ssh": true, "snell": true,
 }
 
 // parseSingBox reads the outbounds of a sing-box configuration. The options are
@@ -62,7 +63,25 @@ func parseSingBox(s string) (Result, error) {
 	for _, e := range c.Endpoints {
 		typ, _ := e["type"].(string)
 		tag, _ := e["tag"].(string)
-		res.Skipped = append(res.Skipped, Skip{Label: nonEmpty(tag, typ), Reason: fmt.Sprintf("%s endpoints aren't supported yet", typ)})
+		if typ != "wireguard" {
+			res.Skipped = append(res.Skipped, Skip{Label: nonEmpty(tag, typ), Reason: fmt.Sprintf("%s endpoints aren't supported yet", typ)})
+			continue
+		}
+		delete(e, "tag")
+		delete(e, "domain_resolver")
+		peers, _ := e["peers"].([]any)
+		var host string
+		var port int
+		if len(peers) > 0 {
+			p, _ := peers[0].(map[string]any)
+			host, _ = p["address"].(string)
+			port = portOf(p["port"])
+		}
+		if host == "" || port == 0 {
+			res.Skipped = append(res.Skipped, Skip{Label: nonEmpty(tag, typ), Reason: "the peer's address or port is missing"})
+			continue
+		}
+		res.Nodes = append(res.Nodes, Node{Name: nonEmpty(tag, host), Protocol: typ, Options: e, Server: endpoint{host: host, port: port}.display()})
 	}
 	return res, nil
 }
