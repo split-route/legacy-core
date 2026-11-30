@@ -119,6 +119,6 @@ validates them before anything starts:
 
 ## Repos
 
-- `split-route/core`: the Go module (`github.com/split-route/core`), CI for all targets, tagged releases.
+- `split-route/core`: the Go module (`github.com/split-route/legacy-core`), CI for all targets, tagged releases.
 - `split-route/macos`: the Swift app and a small Go daemon that requires the core and exposes its own socket API.
 - Later: `split-route/android`, `split-route/ios`, and the routing lists repo (`routing-rules`) if you want it under the org.

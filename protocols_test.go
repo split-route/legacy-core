@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
-	"github.com/split-route/core/importers/links"
+	"github.com/split-route/legacy-core/importers/links"
 )
 
 // Validate and Build don't know sing-box's option schema, so a wrong field name

@@ -7,7 +7,7 @@ import (
 	"net/netip"
 	"strings"
 
-	"github.com/split-route/core/rules"
+	"github.com/split-route/legacy-core/rules"
 )
 
 // MaxImportEntries caps one import. The biggest lists we know (AdGuard, the

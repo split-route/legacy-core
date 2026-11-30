@@ -9,8 +9,8 @@ import (
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/route/rule"
 	M "github.com/sagernet/sing/common/metadata"
-	"github.com/split-route/core/rules"
-	"github.com/split-route/core/ruleset"
+	"github.com/split-route/legacy-core/rules"
+	"github.com/split-route/legacy-core/ruleset"
 )
 
 // The rule-set files for typed entries are read by sing-box itself and match what a user means by each kind: this builds

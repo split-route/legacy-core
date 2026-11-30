@@ -26,9 +26,9 @@ import (
 	"github.com/sagernet/sing-box/option"
 	singjson "github.com/sagernet/sing/common/json"
 
-	"github.com/split-route/core/importers/openvpn"
-	"github.com/split-route/core/rules"
-	"github.com/split-route/core/ruleset"
+	"github.com/split-route/legacy-core/importers/openvpn"
+	"github.com/split-route/legacy-core/rules"
+	"github.com/split-route/legacy-core/ruleset"
 )
 
 func freePort(t *testing.T) int {

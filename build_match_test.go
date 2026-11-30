@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/split-route/core/rules"
+	"github.com/split-route/legacy-core/rules"
 )
 
 // route rules of the built config, as the engine reads them.

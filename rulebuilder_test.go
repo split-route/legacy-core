@@ -13,7 +13,7 @@ import (
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/route/rule"
 	M "github.com/sagernet/sing/common/metadata"
-	"github.com/split-route/core/rules"
+	"github.com/split-route/legacy-core/rules"
 )
 
 // matcher loads a binary rule-set with sing-box's own rule code: it matches when any rule of the set does.

@@ -22,7 +22,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/split-route/core/rules"
+	"github.com/split-route/legacy-core/rules"
 )
 
 // RequiredTags are the sing-box build tags an app must pass to `go build` (or

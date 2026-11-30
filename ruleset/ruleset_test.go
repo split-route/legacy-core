@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/split-route/core/rules"
+	"github.com/split-route/legacy-core/rules"
 )
 
 func pfx(ss ...string) (out []netip.Prefix) {

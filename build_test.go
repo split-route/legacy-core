@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/split-route/core/importers/openvpn"
-	"github.com/split-route/core/rules"
+	"github.com/split-route/legacy-core/importers/openvpn"
+	"github.com/split-route/legacy-core/rules"
 )
 
 const profile = "client\ndev tun\nproto udp\nremote vpn.example.net 1194\nremote-cert-tls server\n" +

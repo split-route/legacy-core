@@ -5,8 +5,8 @@ package core
 import (
 	"testing"
 
-	"github.com/split-route/core/rules"
-	"github.com/split-route/core/ruleset"
+	"github.com/split-route/legacy-core/rules"
+	"github.com/split-route/legacy-core/ruleset"
 )
 
 // sing-box must accept the route rules a list with route-level fields makes: Validate and the builder don't know its schema.

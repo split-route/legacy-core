@@ -1,4 +1,6 @@
-# Split Route core
+# Split Route legacy-core
+
+> Legacy: the engine the current macOS app uses, kept until the rewrite (`split-route/core`) replaces it. It now also holds `supervisor/`. Fixes only; new work goes to the new core.
 
 The engine behind the Split Route apps. It runs [sing-box](https://github.com/SagerNet/sing-box) in-process, so every
 protocol sing-box supports is a tunnel, and it routes traffic by lists: direct, blocked, or through a chosen

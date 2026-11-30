@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/split-route/core/rules"
-	"github.com/split-route/core/ruleset"
+	"github.com/split-route/legacy-core/rules"
+	"github.com/split-route/legacy-core/ruleset"
 )
 
 // Routing, in order: sniff, DNS hijack (tun mode), private addresses direct,

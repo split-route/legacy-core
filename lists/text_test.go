@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/split-route/core/rules"
+	"github.com/split-route/legacy-core/rules"
 )
 
 func fixture(t *testing.T, name string) []byte {

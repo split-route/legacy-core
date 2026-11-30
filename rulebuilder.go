@@ -15,8 +15,8 @@ import (
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/route/rule"
-	"github.com/split-route/core/rules"
-	"github.com/split-route/core/ruleset"
+	"github.com/split-route/legacy-core/rules"
+	"github.com/split-route/legacy-core/ruleset"
 )
 
 // RuleSpec is a rule built from fields, the way sing-box describes one: the fields keep sing-box's own names

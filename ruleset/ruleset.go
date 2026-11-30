@@ -21,7 +21,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/split-route/core/rules"
+	"github.com/split-route/legacy-core/rules"
 )
 
 // MaxEntries bounds the entries in one list, like an import's limit.

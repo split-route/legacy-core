@@ -18,8 +18,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/split-route/core/internal/fileutil"
-	"github.com/split-route/core/rules"
+	"github.com/split-route/legacy-core/internal/fileutil"
+	"github.com/split-route/legacy-core/rules"
 )
 
 const maxBytes = 64 << 20 // per downloaded file

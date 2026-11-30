@@ -22,7 +22,7 @@ import (
 	"github.com/sagernet/sing/common/json"
 	M "github.com/sagernet/sing/common/metadata"
 
-	"github.com/split-route/core/ruleset"
+	"github.com/split-route/legacy-core/ruleset"
 )
 
 // State is a tunnel's state.

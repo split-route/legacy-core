@@ -5,7 +5,7 @@ package core
 import (
 	"testing"
 
-	"github.com/split-route/core/importers/links"
+	"github.com/split-route/legacy-core/importers/links"
 )
 
 func TestEditorFieldsStart(t *testing.T) {

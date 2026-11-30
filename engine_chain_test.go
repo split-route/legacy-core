@@ -11,7 +11,7 @@ import (
 	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/option"
 	singjson "github.com/sagernet/sing/common/json"
-	"github.com/split-route/core/importers/links"
+	"github.com/split-route/legacy-core/importers/links"
 )
 
 // A sing-box configuration with a ShadowTLS outbound imports as one server that passes CheckTunnel and starts in the engine.

@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/split-route/core/importers/links"
+	"github.com/split-route/legacy-core/importers/links"
 )
 
 // Every protocol the engine accepts must also start in sing-box: Validate doesn't know the option schema, so a wrong

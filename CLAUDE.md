@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-`split-route/core`: the cross-platform engine behind the Split Route apps (macOS, later Android, iOS, Linux,
+`split-route/legacy-core` (legacy: fixes only, the rewrite lives in `split-route/core`): the cross-platform engine behind the Split Route apps (macOS, later Android, iOS, Linux,
 Windows). It runs sing-box in-process, so every protocol sing-box supports is a tunnel, and routes traffic by
 lists. It stores nothing and has no UI; apps own storage, secrets and platform glue. It runs inside privileged
 processes (a root service, a VPN service), so correctness and safety beat features. See `docs/architecture.md`.
