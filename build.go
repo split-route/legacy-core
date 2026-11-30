@@ -25,6 +25,10 @@ import (
 
 func tunnelTag(id string) string { return "t-" + id }
 
+// stlsTag is the ShadowTLS outbound a server goes through. A tunnel ID has no "/", so no other tag can be this one, and the host
+// maps an error naming it back to the server (see the daemon's badTunnelRE).
+func stlsTag(id string) string { return "stls/" + tunnelTag(id) }
+
 // cachePath is sing-box's cache file, inside the work directory.
 func cachePath(workDir string) string { return filepath.Join(workDir, "cache.db") }
 
@@ -69,8 +73,19 @@ func Build(c Config) ([]byte, error) {
 
 	var endpoints []map[string]any
 	outbounds := []map[string]any{{"type": "direct", "tag": "direct"}}
-	dnsServers := []map[string]any{{"type": "local", "tag": "local"},
-		{"type": "udp", "tag": dnsSelectorTag, "server": remote, "detour": selectorTag}}
+	// The resolver the tunnels use: the same address and transport through the selector and through each tunnel a list names.
+	remoteServer := func(tag, detour string) map[string]any {
+		typ := c.DNS.Type
+		if typ == "" {
+			typ = "udp"
+		}
+		srv := map[string]any{"type": typ, "tag": tag, "server": remote, "detour": detour}
+		if typ == "https" {
+			srv["path"] = "/dns-query"
+		}
+		return srv
+	}
+	dnsServers := []map[string]any{{"type": "local", "tag": "local"}, remoteServer(dnsSelectorTag, selectorTag)}
 	if bootstrap != BootstrapSystem {
 		// The server's own name is looked up here: over HTTPS to a public address, direct
 		// (not through a tunnel, which isn't up yet), so a filtered name isn't poisoned.
@@ -83,11 +98,43 @@ func Build(c Config) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("tunnel %q: %w", t.ID, err)
 		}
+		// options() has validated the engine-owned "shadowtls" object; it is not a sing-box key, so it leaves the options here and
+		// becomes an outbound of its own that this server goes through.
+		stls, _ := checkShadowTLS(t.Protocol, o)
+		delete(o, "shadowtls")
 		applyFingerprint(t.Protocol, o, c.TLSFingerprint)
 		o["tag"] = tunnelTag(t.ID)
-		o["domain_resolver"] = "local" // the server's own name must not need a tunnel
+		resolver := "local" // the server's own name must not need a tunnel
 		if !p.endpoint && bootstrap != BootstrapSystem {
-			o["domain_resolver"] = bootstrapTag
+			resolver = bootstrapTag
+		}
+		// The detour is the engine's: Via was checked (CheckChains) and detour in options is refused at any depth. A server with a
+		// detour leaves its own name to the hop (sing-box resolves it locally only when a domain_resolver is set).
+		hop := ""
+		if t.Via != "" {
+			hop = tunnelTag(t.Via)
+		}
+		if stls != nil {
+			// sing-box reads the key without regard to case, so the server's address is read the same way here.
+			server, _ := getFold(o, "server")
+			port, _ := getFold(o, "server_port")
+			front := map[string]any{"type": "shadowtls", "tag": stlsTag(t.ID), "server": server, "server_port": port, "version": stls.Version,
+				"tls": map[string]any{"enabled": true, "server_name": stls.ServerName}}
+			if stls.Password != "" {
+				front["password"] = stls.Password
+			}
+			if hop != "" {
+				front["detour"] = hop
+			} else {
+				front["domain_resolver"] = resolver
+			}
+			outbounds = append(outbounds, front)
+			hop = stlsTag(t.ID)
+		}
+		if hop != "" {
+			o["detour"] = hop
+		} else {
+			o["domain_resolver"] = resolver
 		}
 		if p.endpoint {
 			o["system"] = false // only the engine's tun creates a device
@@ -97,7 +144,7 @@ func Build(c Config) ([]byte, error) {
 		}
 		members = append(members, tunnelTag(t.ID))
 		if named[t.ID] {
-			dnsServers = append(dnsServers, map[string]any{"type": "udp", "tag": "dns-" + tunnelTag(t.ID), "server": remote, "detour": tunnelTag(t.ID)})
+			dnsServers = append(dnsServers, remoteServer("dns-"+tunnelTag(t.ID), tunnelTag(t.ID)))
 		}
 	}
 	// interrupt_exist_connections: after a switch, connections that were open
@@ -224,7 +271,14 @@ func Build(c Config) ([]byte, error) {
 		if c.BlockIPv6 {
 			addresses = append(addresses, "fdfe:dcba:9876::1/126") // so the system sends IPv6 into the tun, to be refused
 		}
-		inbound = map[string]any{"type": "tun", "tag": "tun-in", "address": addresses, "auto_route": true, "strict_route": true, "stack": "system"}
+		stack := c.Inbound.Stack
+		if stack == "" {
+			stack = "system"
+		}
+		inbound = map[string]any{"type": "tun", "tag": "tun-in", "address": addresses, "auto_route": true, "strict_route": true, "stack": stack}
+		if c.Inbound.MTU != 0 {
+			inbound["mtu"] = c.Inbound.MTU
+		}
 	} else {
 		inbound = map[string]any{"type": "mixed", "tag": "proxy-in", "listen": c.Inbound.Listen, "listen_port": c.Inbound.Port}
 		if c.Inbound.User != "" {

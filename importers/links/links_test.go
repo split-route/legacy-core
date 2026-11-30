@@ -440,3 +440,40 @@ func TestSingBoxOpenConnectEndpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestSingBoxShadowTLSBecomesAServersOption(t *testing.T) {
+	cfg := `{"outbounds":[
+	  {"type":"shadowsocks","tag":"ss","method":"aes-128-gcm","password":"p","udp_over_tcp":true,"detour":"stls"},
+	  {"type":"shadowtls","tag":"stls","server":"s.example.com","server_port":443,"version":3,"password":"pw","tls":{"enabled":true,"server_name":"cloud.example.com"},"domain_resolver":"x"}
+	]}`
+	r, err := Parse([]byte(cfg))
+	if err != nil || len(r.Nodes) != 1 || len(r.Skipped) != 0 {
+		t.Fatalf("parse: %v %+v", err, r)
+	}
+	n := r.Nodes[0]
+	st, _ := n.Options["shadowtls"].(map[string]any)
+	if n.Protocol != "shadowsocks" || n.Server != "s.example.com:443" || n.Options["detour"] != nil || n.Options["server"] != "s.example.com" ||
+		st["version"] != float64(3) || st["password"] != "pw" || st["server_name"] != "cloud.example.com" {
+		t.Errorf("node = %+v", n)
+	}
+	for name, cfg := range map[string]string{
+		"a detour to something else": `{"outbounds":[{"type":"vless","tag":"a","server":"a.example.com","server_port":443,"uuid":"u","detour":"b"},{"type":"trojan","tag":"b","server":"b.example.com","server_port":443,"password":"p"}]}`,
+		"an unknown detour":          `{"outbounds":[{"type":"vless","tag":"a","server":"a.example.com","server_port":443,"uuid":"u","detour":"nope"}]}`,
+		"a ShadowTLS with a detour":  `{"outbounds":[{"type":"trojan","tag":"a","password":"p","detour":"s"},{"type":"shadowtls","tag":"s","server":"s.example.com","server_port":443,"version":1,"detour":"x","tls":{"enabled":true,"server_name":"c.example.com"}}]}`,
+		"a ShadowTLS with utls":      `{"outbounds":[{"type":"trojan","tag":"a","password":"p","detour":"s"},{"type":"shadowtls","tag":"s","server":"s.example.com","server_port":443,"version":1,"tls":{"enabled":true,"server_name":"c.example.com","utls":{"enabled":true,"fingerprint":"chrome"}}}]}`,
+		"a ShadowTLS with alpn":      `{"outbounds":[{"type":"trojan","tag":"a","password":"p","detour":"s"},{"type":"shadowtls","tag":"s","server":"s.example.com","server_port":443,"version":1,"tls":{"enabled":true,"server_name":"c.example.com","alpn":["h2"]}}]}`,
+		"no server name":             `{"outbounds":[{"type":"trojan","tag":"a","password":"p","detour":"s"},{"type":"shadowtls","tag":"s","server":"s.example.com","server_port":443,"version":1,"tls":{"enabled":true}}]}`,
+		"a socks behind it":          `{"outbounds":[{"type":"socks","tag":"a","detour":"s"},{"type":"shadowtls","tag":"s","server":"s.example.com","server_port":443,"version":1,"tls":{"enabled":true,"server_name":"c.example.com"}}]}`,
+		"a ShadowTLS alone":          `{"outbounds":[{"type":"shadowtls","tag":"s","server":"s.example.com","server_port":443,"version":1,"tls":{"enabled":true,"server_name":"c.example.com"}}]}`,
+	} {
+		r, err := Parse([]byte(cfg))
+		imported := false
+		for _, n := range r.Nodes {
+			imported = imported || n.Name == "a" || n.Protocol == "shadowtls"
+		}
+		if err != nil || imported || len(r.Skipped) == 0 {
+			t.Errorf("%s: the server that goes through it must be skipped with a reason, got %v %+v", name, err, r)
+		}
+	}
+	// The imported options pass the core's checks (the importer must not make something CheckTunnel refuses): see core.
+}

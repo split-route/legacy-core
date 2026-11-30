@@ -12,6 +12,7 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -82,6 +83,9 @@ type Tunnel struct {
 	Name     string          `json:"name"`
 	Protocol string          `json:"protocol"`
 	Options  json.RawMessage `json:"options"`
+	// Via is the ID of another tunnel this one connects to its own server through (a chain; see chain.go). Empty: directly.
+	// The engine writes the sing-box detour from it; options can never carry one.
+	Via string `json:"via,omitempty"`
 }
 
 // Final is the route of everything no list matches: direct, blocked, or through
@@ -127,7 +131,39 @@ type DNS struct {
 	// "system" uses the system resolver, for a network that blocks DoH. OpenVPN
 	// tunnels always use the system resolver.
 	Bootstrap string `json:"bootstrap,omitempty"`
+	// Type is how Remote is asked: "" or "udp" (the default), "tcp", "tls", "https" (path /dns-query) or "quic". The
+	// encrypted types check the resolver's certificate for its IP address, so it must have one (1.1.1.1, 8.8.8.8 and
+	// 9.9.9.9 do). Changing it restarts the engine.
+	Type string `json:"type,omitempty"`
 }
+
+// DNSTypes are the values of DNS.Type.
+var DNSTypes = []string{"", "udp", "tcp", "tls", "https", "quic"}
+
+// TunStacks are the values of Inbound.Stack: "" is the system stack (the default).
+var TunStacks = []string{"", "system", "gvisor", "mixed"}
+
+// ValidResolverIP reports whether s is an IP address a resolver can be reached at: parsed, with no zone ("fe80::1%en0" names an
+// interface of this machine, which no setting should smuggle in), and not loopback, unspecified, multicast or link-local
+// (the queries go through a tunnel, so such an address would be the server's own, or nothing). Private addresses are fine: a
+// corporate tunnel's resolver is one. Callers that store the address (the apps) also keep only its canonical text, so what
+// is stored is what validates.
+func ValidResolverIP(s string) bool {
+	a, err := netip.ParseAddr(s)
+	if err != nil || a.Zone() != "" || a.Is4In6() {
+		return false
+	}
+	if a.Is4() { // "this network" (0.x.x.x) and the reserved and broadcast range (240.0.0.0 and up) are nobody's resolver either
+		if b := a.As4(); b[0] == 0 || b[0] >= 240 {
+			return false
+		}
+	}
+	return !a.IsLoopback() && !a.IsUnspecified() && !a.IsMulticast() && !a.IsLinkLocalUnicast()
+}
+
+// MaxTunMTU is the largest tun MTU a setting may ask for: a larger one was never tried on a real tun device, and a tun that
+// can't be created stops the engine (with the kill switch on, the network stays blocked).
+const MaxTunMTU = 9000
 
 // Inbound is how traffic enters the engine.
 type Inbound struct {
@@ -140,6 +176,10 @@ type Inbound struct {
 	Port   int    `json:"port,omitempty"`
 	User   string `json:"user,omitempty"`
 	Pass   string `json:"pass,omitempty"`
+	// Tun mode: the stack that carries packets ("" or "system" is the default; "gvisor" and "mixed" use sing-box's own, which
+	// costs more CPU) and the MTU (0: the engine's default, else 1280 to 9000). Changing either restarts the engine.
+	Stack string `json:"stack,omitempty"`
+	MTU   int    `json:"mtu,omitempty"`
 }
 
 // Log is the engine's log level: trace, debug, info (default), warn, error.
@@ -191,6 +231,13 @@ func (c Config) Validate() error {
 	case f.Tunnel != "" && !tunnels[f.Tunnel]:
 		return fmt.Errorf("final route: tunnel %q does not exist", f.Tunnel)
 	}
+	nodes := make([]ChainNode, len(c.Tunnels))
+	for i, t := range c.Tunnels {
+		nodes[i] = ChainNode{ID: t.ID, Protocol: t.Protocol, Via: t.Via}
+	}
+	if err := CheckChains(nodes); err != nil {
+		return err
+	}
 	lists := map[string]bool{}
 	for _, l := range c.Lists {
 		switch {
@@ -212,14 +259,15 @@ func (c Config) Validate() error {
 		}
 		lists[l.ID] = true
 	}
-	if c.DNS.Remote != "" {
-		if _, err := netip.ParseAddr(c.DNS.Remote); err != nil {
-			return fmt.Errorf("dns remote %q: %w", c.DNS.Remote, err)
-		}
+	if c.DNS.Remote != "" && !ValidResolverIP(c.DNS.Remote) {
+		return fmt.Errorf("dns remote %q must be an IP address without a zone", c.DNS.Remote)
+	}
+	if !slices.Contains(DNSTypes, c.DNS.Type) {
+		return fmt.Errorf("dns type %q is not one of udp, tcp, tls, https, quic", c.DNS.Type)
 	}
 	if c.DNS.Bootstrap != "" && c.DNS.Bootstrap != BootstrapSystem {
-		if _, err := netip.ParseAddr(c.DNS.Bootstrap); err != nil {
-			return fmt.Errorf("dns bootstrap %q must be an IP address or %q: %w", c.DNS.Bootstrap, BootstrapSystem, err)
+		if !ValidResolverIP(c.DNS.Bootstrap) {
+			return fmt.Errorf("dns bootstrap %q must be an IP address without a zone, or %q", c.DNS.Bootstrap, BootstrapSystem)
 		}
 	}
 	if !ValidTLSFingerprint(c.TLSFingerprint) {
@@ -234,8 +282,17 @@ func (c Config) Validate() error {
 func (i Inbound) validate() error {
 	switch i.Mode {
 	case "", "tun":
+		if !slices.Contains(TunStacks, i.Stack) {
+			return fmt.Errorf("tun stack %q is not one of system, gvisor, mixed", i.Stack)
+		}
+		if i.MTU != 0 && (i.MTU < 1280 || i.MTU > MaxTunMTU) {
+			return fmt.Errorf("tun mtu %d must be 0 (the default) or from 1280 to %d", i.MTU, MaxTunMTU)
+		}
 		return nil
 	case "proxy":
+		if i.Stack != "" || i.MTU != 0 {
+			return errors.New("the tun stack and MTU belong to tun mode")
+		}
 		ip := net.ParseIP(i.Listen)
 		if ip == nil || !ip.IsLoopback() {
 			return fmt.Errorf("proxy listen %q must be a loopback address", i.Listen)
@@ -393,6 +450,9 @@ func (t Tunnel) options(p protocol) (map[string]any, error) {
 		if err := checkOpenConnect(o); err != nil {
 			return nil, err
 		}
+	}
+	if _, err := checkShadowTLS(t.Protocol, o); err != nil {
+		return nil, err
 	}
 	return o, nil
 }

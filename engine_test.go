@@ -466,9 +466,18 @@ func TestEngineTestRefusesWhatItCannotMeasure(t *testing.T) {
 // a test can go without root (starting the tun device needs it).
 func TestBuiltTunConfigIsAcceptedBySingBox(t *testing.T) {
 	for name, c := range map[string]Config{
-		"plain":      {},
-		"block ipv6": {BlockIPv6: true},
-		"everything": {BlockIPv6: true, BlockSTUN: true, BlockQUIC: true, TLSFingerprint: "chrome"},
+		"plain":                        {},
+		"block ipv6":                   {BlockIPv6: true},
+		"everything":                   {BlockIPv6: true, BlockSTUN: true, BlockQUIC: true, TLSFingerprint: "chrome"},
+		"dns tcp":                      {DNS: DNS{Type: "tcp", Remote: "9.9.9.9"}},
+		"dns tls":                      {DNS: DNS{Type: "tls", Remote: "1.1.1.1"}},
+		"dns https":                    {DNS: DNS{Type: "https", Remote: "8.8.8.8"}},
+		"dns quic":                     {DNS: DNS{Type: "quic", Remote: "2606:4700:4700::1111"}},
+		"dns https for a named tunnel": {DNS: DNS{Type: "https"}, Lists: []List{{ID: "w", Name: "W", Action: rules.Tunnel, Tunnel: "n1", Match: &RouteMatch{Protocol: []string{"tls"}}}}},
+		"gvisor stack":                 {Inbound: Inbound{Stack: "gvisor", MTU: 1500}},
+		"mixed stack":                  {Inbound: Inbound{Stack: "mixed"}},
+		"smallest mtu":                 {Inbound: Inbound{MTU: 1280}},
+		"largest mtu":                  {Inbound: Inbound{MTU: MaxTunMTU}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c.Tunnels = []Tunnel{{ID: "n1", Name: "n", Protocol: "trojan", Options: []byte(`{"type":"trojan","server":"a.example.com","server_port":443,"password":"x","tls":{"enabled":true}}`)}}
